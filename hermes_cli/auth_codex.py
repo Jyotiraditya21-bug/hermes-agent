@@ -643,14 +643,20 @@ def _refresh_grant_fingerprint(refresh_token: Any) -> str:
 
 
 def _resolve_rejected_grant(
-        dead_access: str, pool_fallback: Callable[..., Optional[dict[str, Any]]]) -> Optional[dict[str, Any]]:
-    """What a terminal singleton refresh rejection leads to, without re-sending the rejected token:
-    a fresh Codex CLI login, else a healthy pool row; ``None`` when neither exists."""
+        grant: str, dead_access: str, pool_fallback: Callable[..., Optional[dict[str, Any]]]) -> Optional[dict[str, Any]]:
+    """Try a newer CLI login or a healthy pool row before replaying a known rejection."""
+    if grant not in _TERMINALLY_REJECTED_CODEX_GRANTS:
+        return None
     imported = _recover_codex_tokens_from_cli("refresh_token already rejected", observed_access_token=dead_access)
     if imported:
         return _codex_runtime_result(_stripped(imported.get("access_token")), source="hermes-auth-store",
                                      last_refresh=imported.get("last_refresh"))
-    return pool_fallback(exclude_access_token=dead_access)
+    pooled = pool_fallback(exclude_access_token=dead_access)
+    if pooled is None and (prior := _TERMINALLY_REJECTED_CODEX_ERRORS.get(grant)) is not None:
+        msg, provider, code, relogin, retry_after, retryable = prior
+        raise AuthError(msg, provider=provider, code=code, relogin_required=relogin,
+                        retry_after=retry_after, retryable=retryable)
+    return pooled
 
 
 def resolve_codex_runtime_credentials(
@@ -776,18 +782,8 @@ def resolve_codex_runtime_credentials(
             if _should_refresh(_stripped(tokens.get("access_token"))):
                 dead_access = _stripped(tokens.get("access_token"))
                 grant = _refresh_grant_fingerprint(tokens.get("refresh_token"))
-                # This process already saw the endpoint reject this exact refresh token: re-sending it
-                # cannot succeed, so adopt a fresh Codex CLI login or healthy pool row without the
-                # POST. If neither exists, re-surface the remembered rejection instead of polling
-                # the token endpoint again; a new login writes a new refresh token, which misses the
-                # memo.
-                if grant in _TERMINALLY_REJECTED_CODEX_GRANTS:
-                    if (known := _resolve_rejected_grant(dead_access, _pool_fallback)) is not None:
-                        return known
-                    if (prior := _TERMINALLY_REJECTED_CODEX_ERRORS.get(grant)) is not None:
-                        msg, provider, code, relogin, retry_after, retryable = prior
-                        raise AuthError(msg, provider=provider, code=code, relogin_required=relogin,
-                                        retry_after=retry_after, retryable=retryable)
+                if (known := _resolve_rejected_grant(grant, dead_access, _pool_fallback)) is not None:
+                    return known
                 try:
                     tokens = _refresh_codex_auth_tokens(tokens, refresh_timeout_seconds)
                 except AuthError as exc:

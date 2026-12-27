@@ -625,22 +625,6 @@ def test_transient_singleton_refresh_failure_does_not_use_pool(tmp_path, monkeyp
     assert exc_info.value.relogin_required is False
 
 
-def test_read_only_pool_resolution_skips_a_revoked_row(tmp_path, monkeypatch):
-    """#140838: model pickers resolve read-only; a revoked (DEAD) row ahead of a healthy one
-    must not be the credential they fetch the model list with."""
-    hermes_home = tmp_path / "hermes"
-    hermes_home.mkdir(parents=True, exist_ok=True)
-    revoked = {**_codex_pool_row("revoked", "manual:device_code", "revoked" + "-token", "revoked" + "-rt"),
-               "last_status": "dead", "last_error_reason": "invalid_grant"}
-    healthy = _codex_pool_row("healthy", "manual:device_code", "healthy" + "-token", "healthy" + "-rt")
-    (hermes_home / "auth.json").write_text(json.dumps({
-        "version": 1, "credential_pool": {"openai-codex": [revoked, healthy]}}), encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
-
-    assert resolve_codex_runtime_credentials(read_only=True)["api_key"] == "healthy" + "-token"
-
-
 def test_rejected_singleton_without_fallback_stops_resending(tmp_path, monkeypatch):
     """Regression for #177037: once a singleton refresh token is terminally rejected and neither
     a Codex CLI login nor a healthy pool row can take over, repeated calls re-surface the
@@ -762,3 +746,19 @@ def test_transient_singleton_refresh_failure_is_still_retried(tmp_path, monkeypa
         assert exc_info.value.relogin_required is False
 
     assert sent == ["throttled" + "-rt", "throttled" + "-rt"]
+
+
+def test_read_only_pool_resolution_skips_a_revoked_row(tmp_path, monkeypatch):
+    """#140838: model pickers resolve read-only; a revoked (DEAD) row ahead of a healthy one
+    must not be the credential they fetch the model list with."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    revoked = {**_codex_pool_row("revoked", "manual:device_code", "revoked" + "-token", "revoked" + "-rt"),
+               "last_status": "dead", "last_error_reason": "invalid_grant"}
+    healthy = _codex_pool_row("healthy", "manual:device_code", "healthy" + "-token", "healthy" + "-rt")
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1, "credential_pool": {"openai-codex": [revoked, healthy]}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+
+    assert resolve_codex_runtime_credentials(read_only=True)["api_key"] == "healthy" + "-token"
