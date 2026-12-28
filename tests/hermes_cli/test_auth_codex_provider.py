@@ -657,6 +657,49 @@ def test_rejected_singleton_without_fallback_stops_resending(tmp_path, monkeypat
     assert len({id(err) for err in seen_errors}) == 5
 
 
+@pytest.mark.parametrize(("cli_exp", "cli_rt"), [
+    (4102444800, "rejected-rt"),  # Identical pair, still unexpired.
+    (4102444800, "other-rt"),     # Same access token.
+    (4102444900, "rejected-rt"),  # Same refresh grant.
+    (4102444900, "prior-rt"),     # Different pair, rejected earlier.
+])
+def test_rejected_singleton_waits_for_a_fresh_cli_login(tmp_path, monkeypatch, cli_exp, cli_rt):
+    """#177037: a stale CLI copy cannot repair the rejected grant or fork it into a borrower."""
+    root = tmp_path / ".hermes"
+    profile = root / "profiles" / "work"
+    profile.mkdir(parents=True)
+    cli = tmp_path / "codex"
+    cli.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    monkeypatch.setenv("CODEX_HOME", str(cli))
+    sent = _deny_singleton_refresh(monkeypatch)
+    store = root / "auth.json"
+    if cli_rt == "prior-rt":
+        prior = _codex_singleton_state(_expired_codex_jwt(cli_exp), cli_rt)
+        store.write_text(json.dumps({"version": 1, "providers": prior}))
+        with pytest.raises(AuthError):
+            resolve_codex_runtime_credentials(force_refresh=True)
+
+    shared = _codex_singleton_state(_expired_codex_jwt(4102444800), "rejected-rt")
+    store.write_text(json.dumps({"version": 1, "providers": shared}))
+    copy = {"access_token": _expired_codex_jwt(cli_exp), "refresh_token": cli_rt}
+    (cli / "auth.json").write_text(json.dumps({"tokens": copy}))
+    for _ in range(2):
+        with pytest.raises(AuthError) as rejection:
+            resolve_codex_runtime_credentials(force_refresh=True)
+        assert rejection.value.code == "codex_invalid_grant"
+        local = profile / "auth.json"
+        assert not local.exists() or "openai-codex" not in json.loads(local.read_text()).get("providers", {})
+
+    fresh = _expired_codex_jwt(4102445000)
+    (cli / "auth.json").write_text(json.dumps({"tokens": {"access_token": fresh, "refresh_token": "fresh-rt"}}))
+    assert resolve_codex_runtime_credentials(force_refresh=True)["api_key"] == fresh
+    assert sent == (["prior-rt", "rejected-rt"] if cli_rt == "prior-rt" else ["rejected-rt"])
+    assert json.loads(store.read_text())["providers"] == shared
+
+
 def test_rejected_singleton_allows_new_refresh_token_after_relogin(tmp_path, monkeypatch):
     """A new login writes a different refresh token, which must miss the rejection memo."""
     hermes_home = tmp_path / "hermes"

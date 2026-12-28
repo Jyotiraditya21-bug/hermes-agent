@@ -279,6 +279,15 @@ def _recover_codex_tokens_from_cli(
         if (_stripped(stored.get("access_token")) or None) != observed:
             logger.info("Codex CLI recovery skipped (%s): the credential was re-authenticated meanwhile.", reason)
             return None
+        # A rejected pair can remain unexpired in the CLI. Reimporting either half
+        # repeats the failure and creates a duplicate login in a borrowing profile.
+        # An incomplete singleton can still recover its missing half from the CLI.
+        stored_rt = _stripped(stored.get("refresh_token"))
+        imported_rt = _stripped(imported["refresh_token"])
+        if observed and stored_rt and (imported_rt == stored_rt or _stripped(imported["access_token"]) == observed):
+            return None
+        if _refresh_grant_fingerprint(imported_rt) in _TERMINALLY_REJECTED_CODEX_GRANTS:
+            return None
         known = _codex_principal_identity(observed)
         if known and _codex_principal_identity(imported["access_token"]) not in (None, known):
             logger.warning(
